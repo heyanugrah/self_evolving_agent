@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 
 from dotenv import load_dotenv
 from duckduckgo_search import DDGS
-from openai import OpenAI
+from ollama import Client
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, PointStruct, VectorParams
 from sentence_transformers import SentenceTransformer
@@ -19,13 +19,28 @@ from mcp_registry import (
 load_dotenv()
 
 # --- Configuration ---
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 QDRANT_PATH = os.getenv("QDRANT_PATH", "./qdrant_memory")
 SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.75"))
 COLLECTION_NAME = "mcp_tools_memory"
+TOOL_RESPONSE_FORMAT = {
+    "type": "object",
+    "properties": {
+        "tool_name": {"type": "string"},
+        "description": {"type": "string"},
+        "args_schema": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+        },
+        "code": {"type": "string"},
+    },
+    "required": ["tool_name", "description", "args_schema", "code"],
+    "additionalProperties": False,
+}
 
 # --- Initialization ---
-llm = OpenAI()
+llm = Client(host=OLLAMA_BASE_URL)
 embedder = SentenceTransformer("all-MiniLM-L6-v2")  # 384-dimensional embeddings
 qdrant = QdrantClient(path=QDRANT_PATH)
 
@@ -92,15 +107,18 @@ Write a clean, reusable Python function to solve this category of task.
 Return ONLY a valid JSON object with these exact keys:
 - "tool_name": snake_case function name (e.g., "add_two_numbers")
 - "description": clear 1-sentence description of what the tool does (used for semantic vector search)
-- "args_schema": JSON string describing parameter names and types (e.g., '{{"a": "float", "b": "float"}}')
-- "code": complete standalone Python code defining the function with type hints and a docstring.
+- "args_schema": object mapping parameter names to type names (e.g., {{"a": "float", "b": "float"}})
+- "code": plain Python source defining exactly one function, named with "tool_name".
+Use built-in types only. Do not include imports, Markdown fences, example calls, or other top-level statements.
 """
-    response = llm.chat.completions.create(
-        model=OPENAI_MODEL,
+    response = llm.chat(
+        model=OLLAMA_MODEL,
         messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"},
+        format=TOOL_RESPONSE_FORMAT,
     )
-    return json.loads(response.choices[0].message.content)
+    tool_data = json.loads(response.message.content)
+    tool_data["args_schema"] = json.dumps(tool_data["args_schema"])
+    return tool_data
 
 
 def extract_arguments(user_query: str, args_schema: str) -> Dict[str, Any]:
@@ -111,12 +129,12 @@ User query: "{user_query}"
 Expected schema: {args_schema}
 Return ONLY a valid JSON object matching the expected parameter names and types.
 """
-    response = llm.chat.completions.create(
-        model=OPENAI_MODEL,
+    response = llm.chat(
+        model=OLLAMA_MODEL,
         messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"},
+        format="json",
     )
-    return json.loads(response.choices[0].message.content)
+    return json.loads(response.message.content)
 
 
 # --- Main Agent Loop ---

@@ -12,6 +12,10 @@ registered_functions: Dict[str, Callable] = {}
 
 def register_new_mcp_tool(tool_name: str, code: str) -> Callable:
     """Saves generated Python code to disk and dynamically registers it as an MCP tool."""
+    code_lines = code.strip().splitlines()
+    if len(code_lines) >= 3 and code_lines[0].strip().startswith("```") and code_lines[-1].strip() == "```":
+        code = "\n".join(code_lines[1:-1]).strip()
+
     file_path = os.path.join(TOOLS_DIR, f"{tool_name}.py")
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(code.strip() + "\n")
